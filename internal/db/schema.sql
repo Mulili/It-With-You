@@ -214,6 +214,21 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value text NOT NULL
 );
 
+-- v11：情绪种子的生成状态（每个人格一行）。
+--
+-- 只记"什么时候、基于多少条生成过哪一版"，不存种子本身——种子是人可读可改的文件，
+-- 放库里反而多一份要同步的数据。persona_id 用 text 而不是 uuid：
+-- 内置人格不一定落 personas 表，这里也不该被外键卡住。
+CREATE TABLE IF NOT EXISTS persona_emotion_state (
+    persona_id      text    PRIMARY KEY,
+    assistant_count integer NOT NULL DEFAULT 0,
+    -- profile_version / seeds_version 是"生成时的助手消息条数"，0 表示还没生成过
+    profile_version integer NOT NULL DEFAULT 0,
+    seeds_version   integer NOT NULL DEFAULT 0,
+    -- 失败也记一笔：一小时内不重试，避免每轮白烧一次调用
+    last_attempt_at bigint  NOT NULL DEFAULT 0
+);
+
 -- 表结构版本：程序启动时比对，据此判断"是否需要迁移"或"库比程序新"
 CREATE TABLE IF NOT EXISTS schema_version (
     version    integer PRIMARY KEY,

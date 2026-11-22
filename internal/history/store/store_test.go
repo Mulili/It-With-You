@@ -487,6 +487,36 @@ func runStoreContract(t *testing.T, s history.Store) {
 			t.Errorf("跨人格返回了 %s 的片", other.PersonaID)
 		}
 	})
+	t.Run("CountAssistant 只数成功发出的助手消息", func(t *testing.T) {
+		before, err := s.CountAssistant(testPersonaB)
+		if err != nil {
+			t.Fatalf("统计失败: %v", err)
+		}
+		_, c := newChunk(t, testPersonaB)
+		write := func(role, status, text string) {
+			t.Helper()
+			timeShift++
+			if _, err := s.AppendMessage(history.Message{
+				SessionID: c.SessionID, ChunkID: c.ID, PersonaID: c.PersonaID,
+				Role: role, Content: text, Status: status,
+				CreatedAt: timeutil.NowMillis() + timeShift,
+			}); err != nil {
+				t.Fatalf("写消息失败: %v", err)
+			}
+		}
+		write(llm.RoleAssistant, history.StatusOK, "算好的")
+		write(llm.RoleAssistant, history.StatusCanceled, "被打断的半截")
+		write(llm.RoleUser, history.StatusOK, "用户说的")
+
+		after, err := s.CountAssistant(testPersonaB)
+		if err != nil {
+			t.Fatalf("统计失败: %v", err)
+		}
+		// 只该多出那一条成功发出的助手消息
+		if after-before != 1 {
+			t.Fatalf("助手条数应当 +1，实际 %d → %d", before, after)
+		}
+	})
 }
 
 func TestMemoryStoreContract(t *testing.T) {

@@ -46,6 +46,31 @@ func TestBuildSystemPromptBasics(t *testing.T) {
 	t.Logf("拼装结果：\n%s", got)
 }
 
+// 通用说话方式与人格无关：任何角色都要带上，且压在【必须遵守】之前。
+//
+// 它被放在拼装层而不是人格种子里，正是为了避免"每个角色各写一份、改一处要改 N 份"；
+// 这条测试守住"换人格也仍然有"。
+func TestBuildSystemPromptIncludesStyleGuide(t *testing.T) {
+	rules := []PersonaRule{
+		{Slot: "personality", Value: "沉稳", Tier: TierCore, Kind: KindStable, Enabled: true},
+	}
+	got, _, _ := BuildSystemPrompt(Persona{Name: "任意角色", SeedText: "主体。"}, rules, nil)
+	for _, want := range []string{
+		"【说话方式】",
+		"句号绝对不打",
+		"允许废话和跑题",
+		"不装中立",
+		"允许不知道",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("通用说话方式缺少 %q\n---\n%s", want, got)
+		}
+	}
+	if strings.Index(got, "【说话方式】") > strings.Index(got, "【必须遵守】") {
+		t.Error("【说话方式】应当排在【必须遵守】之前")
+	}
+}
+
 // 超预算必须截 recent、保主体与 core。
 func TestBuildSystemPromptRespectsBudget(t *testing.T) {
 	p := Persona{Name: "预算测试", SeedText: "这是主体种子，它永远不该被截掉。"}
