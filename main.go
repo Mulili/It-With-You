@@ -4,6 +4,8 @@ import (
 	"agent-for-you-love/internal/app"
 	"agent-for-you-love/internal/config"
 	"agent-for-you-love/internal/db"
+	"agent-for-you-love/internal/emotion"
+	emotionstore "agent-for-you-love/internal/emotion/store"
 	historystore "agent-for-you-love/internal/history/store"
 	"agent-for-you-love/internal/llm"
 	memorystore "agent-for-you-love/internal/memory/store"
@@ -67,8 +69,12 @@ func main() {
 
 	// 变量名刻意避开包名：下面还要用 app.NewApp 这个包限定符，
 	// 叫 app 的话变量会把包名遮蔽掉（编译得过，但之后再也用不了那个包）。
-	application := app.NewApp(llm.NewOpenAIProvider(llmCfg), personaStore, historyStore,
+	provider := llm.NewOpenAIProvider(llmCfg)
+	application := app.NewApp(provider, personaStore, historyStore,
 		memoryStore, embedder, embedStatus, trayIcon)
+	// 情绪种子的自动生长：聊满 50 条长 profile、满 200 条换参考集。
+	// 它要读历史、要记版本，所以由这里（握着连接池与存储）组装后注入。
+	application.SetEmotionBootstrap(emotion.NewBootstrap(provider, historyStore, emotionstore.Open(pool)))
 
 	err := wails.Run(&options.App{
 		Title:         "常驻助手",
