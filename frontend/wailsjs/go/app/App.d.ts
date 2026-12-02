@@ -4,6 +4,9 @@ import {ui} from '../models';
 import {persona} from '../models';
 import {app} from '../models';
 import {memory} from '../models';
+import {emotion} from '../models';
+import {context} from '../models';
+import {time} from '../models';
 
 export function ApproveDowngrade(arg1:string):Promise<void>;
 
@@ -75,6 +78,8 @@ export function SetActivePersona(arg1:string):Promise<void>;
 
 export function SetEmbedModelDir(arg1:string):Promise<void>;
 
+export function SetEmotionBootstrap(arg1:emotion.Bootstrap):Promise<void>;
+
 export function SetMenuOpen(arg1:boolean):Promise<void>;
 
 export function SetRuleEnabled(arg1:string,arg2:boolean):Promise<void>;
@@ -89,4 +94,12 @@ export function SetThinkingDisabled(arg1:boolean):Promise<void>;
 
 export function ShowWindow():Promise<void>;
 
+export function StartHeadless(arg1:context.Context):Promise<void>;
+
 export function ToggleWindow():Promise<void>;
+
+export function ToneEmotion():Promise<string>;
+
+export function ToneStats():Promise<number>;
+
+export function WaitTurn(arg1:time.Duration):Promise<boolean>;

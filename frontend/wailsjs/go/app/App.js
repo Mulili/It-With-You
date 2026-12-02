@@ -142,6 +142,10 @@ export function SetEmbedModelDir(arg1) {
   return window['go']['app']['App']['SetEmbedModelDir'](arg1);
 }
 
+export function SetEmotionBootstrap(arg1) {
+  return window['go']['app']['App']['SetEmotionBootstrap'](arg1);
+}
+
 export function SetMenuOpen(arg1) {
   return window['go']['app']['App']['SetMenuOpen'](arg1);
 }
@@ -170,6 +174,22 @@ export function ShowWindow() {
   return window['go']['app']['App']['ShowWindow']();
 }
 
+export function StartHeadless(arg1) {
+  return window['go']['app']['App']['StartHeadless'](arg1);
+}
+
 export function ToggleWindow() {
   return window['go']['app']['App']['ToggleWindow']();
+}
+
+export function ToneEmotion() {
+  return window['go']['app']['App']['ToneEmotion']();
+}
+
+export function ToneStats() {
+  return window['go']['app']['App']['ToneStats']();
+}
+
+export function WaitTurn(arg1) {
+  return window['go']['app']['App']['WaitTurn'](arg1);
 }

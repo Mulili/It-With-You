@@ -45,6 +45,23 @@ export namespace app {
 
 }
 
+export namespace emotion {
+	
+	export class Bootstrap {
+	
+	
+	    static createFrom(source: any = {}) {
+	        return new Bootstrap(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	
+	    }
+	}
+
+}
+
 export namespace llm {
 	
 	export class EmbedStatus {

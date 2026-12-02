@@ -1,4 +1,4 @@
-﻿﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """GPT-SoVITS / GENIE 权重的一次性准备工具（**不进运行时**，Go 侧只读产物）。
 
 为什么需要它
@@ -87,19 +87,24 @@ def _resolve(base_dir, location):
     return os.path.join(base_dir, location), False
 
 
-# onnx / onnxruntime 在把"超 2GB 的 fp32 图"外部化时会写 `<GUID>.data` 到**当前目录**，
-# 而量化完成后并不清理。RoBERTa 一次就漏 1.1GB × 3（三次尝试），必须主动扫掉。
-_GUID_DATA = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.data$")
+# onnx / onnxruntime 在处理"超 2GB 的 fp32 图"时会往**当前目录**写临时文件，跑完不清理：
+#   - `<GUID>.data`       外部化的权重（RoBERTa 一次漏 1.1GB，三次跑漏了 3.3GB）
+#   - `sym_shape_infer_temp.onnx`  符号形状推断的中间图（几百 KB，但会一直留着）
+# 两者都不被任何模型引用，属于纯垃圾，必须主动扫掉。
+_TEMP_PATTERNS = (
+    re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.data$"),
+    re.compile(r"^sym_shape_infer_temp\.onnx"),
+)
 
 
-def _sweep_guid_data(since):
-    """删掉本次运行期间落在仓库根目录的 GUID 外部数据文件，返回删了几个。
+def _sweep_temp_files(since):
+    """删掉本次运行期间落在仓库根目录的临时文件，返回删了几个。
 
     只删 mtime >= since 的：那是本次产生的；更早的可能是别人正在用的，不动。
     """
     n = 0
     for name in os.listdir(ROOT):
-        if not _GUID_DATA.match(name):
+        if not any(p.match(name) for p in _TEMP_PATTERNS):
             continue
         p = os.path.join(ROOT, name)
         try:
@@ -421,7 +426,7 @@ def cmd_int8(args):
             )
         except Exception as e:  # noqa: BLE001 —— 现场报错信息比栈更有用
             print("   ✗ %s 量化失败：%s" % (label, e))
-            _sweep_guid_data(t0)
+            _sweep_temp_files(t0)
             continue
         if prep != src:
             # 预处理产物只是中间件，别占着几百 MB（含 `*-inferred.onnx` 这种命名）
@@ -447,7 +452,7 @@ def cmd_int8(args):
         print("   %s：%.2f MB → %.2f MB（%.0f%%，%.1fs）"
               % (label, os.path.getsize(src) / 1e6, size / 1e6,
                  size / os.path.getsize(src) * 100, time.time() - t0))
-        leaked = _sweep_guid_data(t0)
+        leaked = _sweep_temp_files(t0)
         if leaked:
             print("   （已清理 %d 个临时外部数据文件）" % leaked)
 
