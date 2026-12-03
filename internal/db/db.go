@@ -38,7 +38,8 @@ import (
 //	v8 → v9：删掉 sessions.summary（从没写过；摘要只存在 session_chunks 这一级）
 //	v9 → v10：memories / chunk_index 加 last_injected_at（注入冷却：窗口内降为弱化措辞，
 //	          时钟只由 fresh 注入上发条，窗口一过自动解冻）
-const SchemaVersion = 10
+//	v10 → v11：加 persona_emotion_state（每个人格的语气种子生成状态：条数与版本）
+const SchemaVersion = 11
 
 // envDSN 是连接串所在的环境变量名。
 const envDSN = "COMPANION_PG_DSN"

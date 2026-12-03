@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"agent-for-you-love/internal/emotion"
 	"agent-for-you-love/internal/history"
 	"agent-for-you-love/internal/llm"
 	"agent-for-you-love/internal/memory"
@@ -159,6 +160,30 @@ type App struct {
 	//
 	// 懒加载：引擎要读 ~450MB 模型，不能挡在启动路径上；加载失败只停语音，对话照常。
 	speech *speech
+
+	// toneEnabled 决定这一轮要不要在提示词末尾要求先输出 <tone> 行（见 app_tone.go）。
+	// 默认开；COMPANION_TTS_TONE=0 可关。
+	toneEnabled bool
+	// tone 是累计的合规统计（命令行探针读取；长期也会进日志排查）。
+	toneMu sync.Mutex
+	tone   toneStats
+	// prosody 是第二环：把 <tone> 描述检索成一个情绪 key（见 internal/emotion/library.go）。
+	//
+	// 按人格一份：种子是"这个人怎么说话"，混用别人的语料会把风格稀释掉。
+	// 懒建（第一次用到才解析文件），生成新种子后按人格失效重建。
+	prosMu  sync.Mutex
+	prosody map[string]*emotion.Library
+	// emotionBoot 负责"聊够了就自动长出一套自己的种子"（50 条 profile / 200 条参考集）。
+	// 为 nil 表示不自动生成（探针与没有数据库的场景）。
+	emotionBoot *emotion.Bootstrap
+	// emotionMu 串行化生成：它要一次完整调用，不能和别的轮次并发跑。
+	emotionMu sync.Mutex
+	// lastEmotion / lastEmotionTone 记最近一次归类结果（toneMu 保护）。
+	lastEmotion     emotion.Match
+	lastEmotionTone string
+
+	// turnDone 在每轮 Ask 时重建，流式结束即关闭；只给命令行探针串行跑用。
+	turnDone chan struct{}
 }
 
 // nextID 返回进程内自增的轮次编号。
@@ -202,7 +227,8 @@ func (a *App) emitChunk(id, delta string) {
 func NewApp(provider llm.Provider, personas persona.Store, hist history.Store,
 	mems memory.Store, embedder llm.Embedder, embedStatus llm.EmbedStatus, trayIcon []byte) *App {
 	a := &App{provider: provider, personas: personas, history: hist,
-		memories: mems, embedder: embedder, embedStatus: embedStatus, trayIcon: trayIcon}
+		memories: mems, embedder: embedder, embedStatus: embedStatus, trayIcon: trayIcon,
+		toneEnabled: toneEnabledFromEnv()}
 	// 应用级设置读一次就缓存在内存：Ask 每轮都要用它们，不该每次都查库。
 	// 读失败一律按默认继续——一个设置读不到，不该让整个应用起不来。
 	if personas != nil {
@@ -238,6 +264,7 @@ func NewApp(provider llm.Provider, personas persona.Store, hist history.Store,
 	a.searchService = web.NewService(a.searchExePath, a.searchURLOrDefault)
 	a.tools = tool.Builtins(web.NewSearcher(a.searchURLOrDefault, a.ensureSearchService), web.NewReader(), a.searchEnabled)
 	a.speech = newSpeech(a)
+	a.prosody = map[string]*emotion.Library{}
 	return a
 }
 
@@ -449,6 +476,9 @@ func (a *App) Ask(text string) (string, error) {
 	id := a.nextID()
 	// 思考开关是 a 的字段，在锁内取出来交给 goroutine，别让后台再去碰它
 	noThinking := a.thinkingDisabled
+	// 探针用的回合完成信号（见 WaitTurn）：每轮重建，旧的那一轮会关掉自己手里那个。
+	done := make(chan struct{})
+	a.turnDone = done
 	a.mu.Unlock()
 
 	// 回头把上一段已聊完、却还没整理的补结算（见 settlePending）。
@@ -520,13 +550,16 @@ func (a *App) Ask(text string) (string, error) {
 	rec.Text = currentTimeLine() + "\n" + rec.Text
 	full := a.buildMessages(personaID, msgs, rec)
 
-	go a.stream(ctx, id, sess.ID, chunk.ID, personaID, full, noThinking, rec)
+	go a.stream(ctx, id, sess.ID, chunk.ID, personaID, full, noThinking, rec, done)
 	// 顺带看一眼这句话里有没有"长期要求"（粗筛命中才会真的调一次模型）。
 	// 它有自己的 ctx 与超时，不会因为用户紧接着发下一句而被取消。
 	go a.handleDirective(text)
 	// 再顺带判断这一句是否结束了当前话题。同样是后台任务：判定之后，
 	// 下一轮 EnsureSession 就不会再复用这段会话，新会话自然开始（边界滞后一轮，无妨）。
 	go a.judgeTopic(sess.ID, tailMessages(msgs, history.TopicJudgeContextLimit))
+	// 顺带看一眼"她聊够了吗"：满 50 条长 profile、满 200 条换参考集。
+	// 同样是后台任务，且自带门槛与冷却，绝大多数轮次进来只是读一次计数。
+	go a.maybeGrowSeeds(personaID)
 	return id, nil
 }
 
@@ -636,6 +669,11 @@ func (a *App) buildMessages(personaID string, msgs []llm.Message, rec recallResu
 	if ask, ok := pendingDowngrade(snap.Rules); ok {
 		system += downgradeAskNote(ask)
 	}
+	// 语气自标（见 app_tone.go）：只在开关打开时追加，默认不影响任何现有行为。
+	// 它算进"人格"那段字数——状态条上的四段之和要等于真正发出去的体量。
+	if a.toneEnabled {
+		system += toneInstruction
+	}
 	stat.Persona = utf8.RuneCountInString(system)
 
 	// 刷新「她学到的」的"最后一次被提起"（见 persona.Candidate.LastUsedAt）。
@@ -719,8 +757,16 @@ const maxToolRounds = 3
 // 而 tool 消息是协议 JSON——落库之后每处读历史的地方都要判「这条要不要折叠成人话」
 // （见 operation.md 的历史投影）。代价是下一轮她不记得自己查过什么，
 // 而这对于"查时间"这类一次性信息没有损失：结论已经写在她那句话里了。
-func (a *App) stream(ctx context.Context, id, sessionID, chunkID, personaID string, msgs []llm.Message, noThinking bool, rec recallResult) {
+func (a *App) stream(ctx context.Context, id, sessionID, chunkID, personaID string, msgs []llm.Message, noThinking bool, rec recallResult, done chan struct{}) {
 	var answer strings.Builder // 各轮正文拼起来，就是她这一轮说的话
+
+	// 语气自标（见 app_tone.go）：整轮共用一个过滤器——工具轮次可能先吐 tool_calls，
+	// tone 出现在最终那一轮，按"轮"重置会把工具轮错算成不合规。
+	tf := newToneFilter(a.toneEnabled)
+	// 这一轮的语气只送去归类一次：tone 在第一轮就定下来了，后面几个工具轮不用重复检索。
+	emotionSent := false
+	defer close(done)
+	defer a.recordTone(tf)
 
 	for round := 0; ; round++ {
 		// 到上限就不再带工具（见 maxToolRounds）
@@ -729,7 +775,15 @@ func (a *App) stream(ctx context.Context, id, sessionID, chunkID, personaID stri
 			opts.Tools = a.toolSpecs()
 		}
 
-		content, calls, reasoning, canceled, err := a.streamRound(ctx, id, msgs, opts)
+		content, calls, reasoning, canceled, err := a.streamRound(ctx, id, msgs, opts, tf)
+		tf.rounds++
+		tf.tools += len(calls)
+		tf.reasonRunes += utf8.RuneCountInString(reasoning)
+		// 第二环：语气 → 情绪 key（异步，不占用流式通路）。
+		if tf.tone != "" && !emotionSent {
+			emotionSent = true
+			go a.resolveEmotion(personaID, tf.tone)
+		}
 		if err != nil {
 			// 走到这里说明请求还没发出去（缺 Key、网络不通、4xx）。
 			// 历史里保留用户这句，方便重试
@@ -819,7 +873,7 @@ func (a *App) stream(ctx context.Context, id, sessionID, chunkID, personaID stri
 //
 // 返回值里的 canceled 表示"这一轮被用户中止"（不是错误，半截内容照样有用）；
 // err 只在**请求还没发出去**时非 nil。
-func (a *App) streamRound(ctx context.Context, id string, msgs []llm.Message, opts llm.ChatOptions) (
+func (a *App) streamRound(ctx context.Context, id string, msgs []llm.Message, opts llm.ChatOptions, tf *toneFilter) (
 	content string, calls []llm.ToolCall, reasoning string, canceled bool, err error) {
 
 	ch, err := a.provider.ChatStream(ctx, msgs, opts)
@@ -837,14 +891,26 @@ func (a *App) streamRound(ctx context.Context, id string, msgs []llm.Message, op
 			return "", nil, "", false, chunk.Err
 		}
 		if chunk.Done {
+			// 这一轮结束了：tone 若还没收尾，就把缓冲按正文放出（工具轮次里 buf 为空，
+			// 不会误判——见 toneFilter.RoundEnd 的说明）。
+			if tail := tf.RoundEnd(); tail != "" {
+				full.WriteString(tail)
+				a.emitChunk(id, tail)
+			}
 			// 工具调用与思维链挂在收尾那一帧上（见 llm.Chunk 的说明）
 			return full.String(), chunk.ToolCalls, chunk.Reasoning, false, nil
 		}
 		if chunk.Content == "" {
 			continue
 		}
-		full.WriteString(chunk.Content)
-		pending.WriteString(chunk.Content)
+		// 语气自标（见 app_tone.go）：<tone> 段既不进正文、也不进历史，
+		// 所以这里先过滤再写 full——full 最终会被落库。
+		delta := tf.Feed(chunk.Content)
+		if delta == "" {
+			continue
+		}
+		full.WriteString(delta)
+		pending.WriteString(delta)
 
 		// 只推"确定不是标记开头"的那一段：标记在最末尾，而一个块可能正好把 "[[used:" 切开，
 		// 这一块里认不出来。尾巴留着，等下一块拼齐再决定——否则它会在界面上闪一下。
@@ -859,6 +925,10 @@ func (a *App) streamRound(ctx context.Context, id string, msgs []llm.Message, op
 
 	// 通道关闭却没等到收尾帧（provider 约定会发，这里是防御）：按"她说完了"处理，
 	// 不带 tool_calls——万一是被截断的，拼出来的参数也不是合法的调用
+	if tail := tf.RoundEnd(); tail != "" {
+		full.WriteString(tail)
+		pending.WriteString(tail)
+	}
 	if s := pending.String(); s != "" {
 		if i := strings.Index(s, recallUsageOpen); i < 0 {
 			a.emitChunk(id, s)

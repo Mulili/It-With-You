@@ -167,7 +167,7 @@ func TestToolLoopFeedsResultBack(t *testing.T) {
 		{Role: llm.RoleSystem, Content: "你是 Lapwing。"},
 		{Role: llm.RoleUser, Content: "现在几点了"},
 	}
-	app.stream(context.Background(), "m1", sessID, chunkID, "", msgs, true, recallResult{})
+	app.stream(context.Background(), "m1", sessID, chunkID, "", msgs, true, recallResult{}, make(chan struct{}))
 
 	if got := p.rounds(); got != 2 {
 		t.Fatalf("她要一次工具、再收尾，应当正好 2 轮，实际 %d 轮", got)
@@ -225,7 +225,7 @@ func TestToolLoopStopsAtRoundLimit(t *testing.T) {
 	app, hist, sessID, chunkID := newToolApp(t, p)
 
 	msgs := []llm.Message{{Role: llm.RoleUser, Content: "现在几点了"}}
-	app.stream(context.Background(), "m1", sessID, chunkID, "", msgs, true, recallResult{})
+	app.stream(context.Background(), "m1", sessID, chunkID, "", msgs, true, recallResult{}, make(chan struct{}))
 
 	// maxToolRounds 轮给了工具，之后那一轮不给（于是她收尾）
 	if got, want := p.rounds(), maxToolRounds+1; got != want {
@@ -249,7 +249,7 @@ func TestToolFailureIsFedBackAsText(t *testing.T) {
 	app, hist, sessID, chunkID := newToolApp(t, p)
 
 	msgs := []llm.Message{{Role: llm.RoleUser, Content: "现在几点了"}}
-	app.stream(context.Background(), "m1", sessID, chunkID, "", msgs, true, recallResult{})
+	app.stream(context.Background(), "m1", sessID, chunkID, "", msgs, true, recallResult{}, make(chan struct{}))
 
 	if got := p.rounds(); got != 2 {
 		t.Fatalf("工具失败之后也该继续这一轮（让她自己收场），实际 %d 轮", got)
