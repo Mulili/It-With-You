@@ -25,7 +25,7 @@ const (
 //
 // 桌宠不能吃满 CPU：她说话时用户可能正在打游戏（阶段7 的低负载目标）。
 // 代价是单句更慢，所以分句阈值要跟着调（方案 §7.3）。
-const DefaultThreads = 4
+const DefaultThreads = 8
 
 // Session 是一条会话，连同它的输入输出名。
 //
