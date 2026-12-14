@@ -10,6 +10,12 @@ import "strings"
 type Splitter struct {
 	MaxLen int
 	MinLen int
+	// HardLen 是"一整段完全没有标点"时的硬切上限；<= 0 时退回 MaxLen。
+	//
+	// 为什么要和 MaxLen 分开：MaxLen 被调小之后（逗号多就切），一段没标点的长串
+	// 如果也按这个数硬切，会在词中间被剁碎；而完全等它攒到很长，首句又要等半天。
+	// 所以软切（见标点就切）用 MaxLen，硬切（没标点可等）单独给一个较大的值。
+	HardLen int
 }
 
 // NewSplitter 用方案里的默认值（max 40 / min 5）。
@@ -48,6 +54,10 @@ func (s *Splitter) Split(text string) []string {
 
 	var sentences []string
 	var buf strings.Builder
+	hardLen := s.HardLen
+	if hardLen <= 0 {
+		hardLen = s.MaxLen
+	}
 
 	for _, block := range splitPunctBlocks(text) {
 		if block == "" {
@@ -60,7 +70,7 @@ func (s *Splitter) Split(text string) []string {
 			for _, r := range block {
 				buf.WriteRune(r)
 				blockEff += runeLen(r)
-				if s.MaxLen > 0 && blockEff >= s.MaxLen {
+				if hardLen > 0 && blockEff >= hardLen {
 					sentences = append(sentences, strings.TrimSpace(buf.String()))
 					buf.Reset()
 					blockEff = 0
