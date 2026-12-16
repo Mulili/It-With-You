@@ -31,16 +31,10 @@ type speech struct {
 	tried  bool
 
 	splitter *text.Splitter
-	// firstSplit 是**本轮第一块**用的分句器，上限比常规小一半。
-	//
-	// 目的只有一个：让她尽快开口。RTF≈1 时，"第一段要合成多久"直接等于首句字数，
-	// 而常规分句器要攒到 80 个汉字才在逗号处断——一句长开场白能让用户干等四五秒。
-	// 只改第一块：后面的句子仍按常规上限走，避免整段回复被切得七零八落。
-	firstSplit *text.Splitter
-	buf        strings.Builder
-	curID      string
-	gen        int
-	seq        int
+	buf      strings.Builder
+	curID    string
+	gen      int
+	seq      int
 
 	start       time.Time
 	firstLogged bool
@@ -58,13 +52,11 @@ type speechJob struct {
 func newSpeech(app *App) *speech {
 	s := &speech{
 		app: app,
-		// 分句规则按用户的约定定死：**每个标点就是一次推理任务**，
-		// 单次任务最多 80 个汉字（effectiveLen 里 CJK 记 2，所以是 160）。
-		// 任务越短，模型越不容易"说到一半就结束"，也越早能出声。
-		splitter: &text.Splitter{MaxLen: 160, MinLen: 1},
-		// 首块只攒到 30 个汉字就在逗号处断：先把声音放出来，剩下的照常。
-		firstSplit: &text.Splitter{MaxLen: 60, MinLen: 1},
-		jobs:       make(chan speechJob, 32),
+		// 分句规则：**每个句末标点 = 一次推理任务**；有效长度超过 16 个汉字（MaxLen=32）后，
+		// 下一个任意标点（含逗号）也切——否则满篇逗号会让每段都攒到 80 字才出声。
+		// 完全没有标点的长串按 80 个汉字硬切（HardLen=160），避免在词中间剁碎。
+		splitter: &text.Splitter{MaxLen: 32, MinLen: 1, HardLen: 160},
+		jobs:     make(chan speechJob, 32),
 	}
 	go s.run()
 	return s
@@ -127,12 +119,7 @@ func (s *speech) flushLocked(final bool) {
 		s.buf.Reset()
 		return
 	}
-	// 还没进过合成队列（seq==0）说明这是本轮的开场：用更短的上限，先把声放出来。
-	sp := s.splitter
-	if s.seq == 0 {
-		sp = s.firstSplit
-	}
-	parts := sp.Split(raw)
+	parts := s.splitter.Split(raw)
 	if len(parts) == 0 {
 		s.buf.Reset()
 		return

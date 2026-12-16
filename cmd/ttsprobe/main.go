@@ -23,7 +23,16 @@ func main() {
 	out := flag.String("out", "out.wav", "输出 wav")
 	txt := flag.String("text", "你好，我是菲比。今天天气不错，我们一起出去走走吧。", "要合成的文本")
 	threads := flag.Int("threads", 2, "算子内线程数")
+	seg := flag.Bool("seg", false, "只做中英切分并打印，不加载模型")
 	flag.Parse()
+
+	// 中英切分单独一个出口：它不依赖任何模型，调切分规则时不必等十几秒加载。
+	if *seg {
+		for _, s := range text.SegmentByScript(*txt) {
+			fmt.Printf("%-8s %q\n", s.Kind, s.Text)
+		}
+		return
+	}
 
 	t0 := time.Now()
 	e, err := tts.NewEngine(tts.Options{
